@@ -1,0 +1,180 @@
+diff --git a/crates/engine-gpu/src/kernels/mining_u64_apple.wgsl b/crates/engine-gpu/src/kernels/mining_u64_apple.wgsl
+--- a/crates/engine-gpu/src/kernels/mining_u64_apple.wgsl
++++ b/crates/engine-gpu/src/kernels/mining_u64_apple.wgsl
+@@ -61,14 +61,17 @@
+ }
+ 
+ fn acc_fold(a: Acc) -> u64 {
+-    // Add carries * (2^32 - 1) in radix 2^32. The low subtraction
+-    // borrows at most one; delta is nonnegative, even when carries=0.
+-    let low = u32(a.lo) - a.carries;
+-    let delta = a.carries - select(0u, 1u, u32(a.lo) < a.carries);
++    let low0 = u32(a.lo);
+     let high0 = u32(a.lo >> 32u);
+-    let high = high0 + delta;
+-    let result = (u64(high) << 32u) | u64(low);
+-    return result + select(0lu, EPS64, high < high0);
++    let low = low0 - a.carries;
++    let borrow = select(0u, 1u, low0 < a.carries);
++    let high_sum = high0 + a.carries;
++    let high = high_sum - borrow;
++    // A low-word borrow cancels the carry out if the high sum wrapped to zero.
++    let overflow = high_sum < high0 && (borrow == 0u || high_sum != 0u);
++    let final_low = low - select(0u, 1u, overflow);
++    let final_high = high + select(0u, 1u, overflow && low != 0u);
++    return (u64(final_high) << 32u) | u64(final_low);
+ }
+ 
+ struct U128 {
+@@ -79,22 +82,23 @@
+ // Reduce a 128-bit value (lo + hi*2^64) mod P using
+ // 2^64 ≡ EPS64 and 2^96 ≡ -1 (mod P).
+ fn gf64_reduce(v: U128) -> u64 {
+-    // With B=2^32, reduce to (w0-w2-w3) + (w1+w2)*B.
+-    // Track the low limb's two possible borrows in u32 instead of
+-    // carrying a signed 64-bit intermediate through the reduction.
++    // With B = 2^32, fold to (w0 - w2 - w3) + (w1 + w2) * B.
+     let w0 = u32(v.lo);
+     let w1 = u32(v.lo >> 32u);
+     let w2 = u32(v.hi);
+     let w3 = u32(v.hi >> 32u);
+-    let low0 = w0 - w2;
+-    let low = low0 - w3;
+-    let borrow = select(0u, 1u, w0 < w2) + select(0u, 1u, low0 < w3);
++
++    let low_subtrahend = w2 + w3;
++    let low = w0 - low_subtrahend;
++    let borrow = select(0u, 1u, low_subtrahend < w2)
++               + select(0u, 1u, w0 < low_subtrahend);
+     let high0 = w1 + w2;
+     let high = high0 - borrow;
+-    // The mathematical high limb lies in [-1, 2B-2], so carry minus
+-    // borrow is -1, 0 or 1. A positive correction cannot overflow;
+-    // a negative correction has high=B-1 and cannot underflow.
+-    let correction = i64(select(0i, 1i, high0 < w1) - select(0i, 1i, high0 < borrow));
++    let carried = high0 < w1;
++    let borrowed = high0 < borrow;
++
++    // Fold the remaining signed carry (-1, 0 or 1) using B^2 = B - 1 mod P.
++    let correction = i64(select(0i, 1i, carried) - select(0i, 1i, borrowed));
+     let bits = bitcast<u64>(correction);
+     return ((u64(high) << 32u) | u64(low)) + ((bits << 32u) - bits);
+ }
+@@ -105,23 +109,26 @@
+     let b_lo = b & EPS64;
+     let b_hi = b >> 32u;
+     let ll = a_lo * b_lo;
+-    let lh = a_lo * b_hi;
+-    let hl = a_hi * b_lo;
+-    let hh = a_hi * b_hi;
+-    // Accumulate the middle limb in 32 bits; keep both carry bits explicitly.
+-    let mid0 = u32(ll >> 32u) + u32(lh);
+-    let c0 = select(0u, 1u, mid0 < u32(lh));
+-    let mid = mid0 + u32(hl);
+-    let c = c0 + select(0u, 1u, mid < mid0);
+-    return U128((u64(mid) << 32u) | u64(u32(ll)), hh + (lh >> 32u) + (hl >> 32u) + u64(c));
++    // Each cross product plus a 32-bit limb fits in 64 bits.
++    let middle = a_lo * b_hi + (ll >> 32u);
++    let other = a_hi * b_lo + (middle & EPS64);
++    let high = a_hi * b_hi + (middle >> 32u) + (other >> 32u);
++    return U128((other << 32u) | (ll & EPS64), high);
+ }
+ 
+ // (a*b + addend) mod P for b <= 2^64 - 2^32 (all MDS_DIAG entries): the addend's
+ // value and carries are folded into the 128-bit product before reduction.
+ fn gf64_mul_add(a: u64, b: u64, addend: Acc) -> u64 {
+-    let v = mul_wide(a, b);
+-    let lo = v.lo + addend.lo;
+-    return gf64_reduce(U128(lo, v.hi + u64(addend.carries) + select(0lu, 1lu, lo < v.lo)));
++    let a_lo = a & EPS64;
++    let a_hi = a >> 32u;
++    let b_lo = b & EPS64;
++    let b_hi = b >> 32u;
++    let ll = a_lo * b_lo + (addend.lo & EPS64);
++    let middle = a_lo * b_hi + (ll >> 32u);
++    // A 32-by-32 product plus two 32-bit limbs is at most (2^32)^2 - 1.
++    let other = a_hi * b_lo + (middle & EPS64) + (addend.lo >> 32u);
++    let high = a_hi * b_hi + (middle >> 32u) + (other >> 32u) + u64(addend.carries);
++    return gf64_reduce(U128((other << 32u) | (ll & EPS64), high));
+ }
+ 
+ fn gf64_mul(a: u64, b: u64) -> u64 {
+@@ -133,13 +140,10 @@
+     let a_hi = a >> 32u;
+     let ll = a_lo * a_lo;
+     let lh = a_lo * a_hi;
+-    let hh = a_hi * a_hi;
+-    // Accumulate the middle limb in 32 bits; keep both carry bits explicitly.
+-    let mid0 = u32(ll >> 32u) + u32(lh);
+-    let c0 = select(0u, 1u, mid0 < u32(lh));
+-    let mid = mid0 + u32(lh);
+-    let c = c0 + select(0u, 1u, mid < mid0);
+-    return gf64_reduce(U128((u64(mid) << 32u) | u64(u32(ll)), hh + ((lh >> 32u) << 1u) + u64(c)));
++    let middle = lh + (ll >> 32u);
++    let other = lh + (middle & EPS64);
++    let high = a_hi * a_hi + (middle >> 32u) + (other >> 32u);
++    return gf64_reduce(U128((other << 32u) | (ll & EPS64), high));
+ }
+ 
+ fn gf64_sbox(x: u64) -> u64 {
+diff --git a/crates/engine-gpu/examples/arithmetic_edges.rs b/crates/engine-gpu/examples/arithmetic_edges.rs
+--- a/crates/engine-gpu/examples/arithmetic_edges.rs
++++ b/crates/engine-gpu/examples/arithmetic_edges.rs
+@@ -63,12 +63,15 @@
+     let a = pairs[id.x * 2u];
+     let b = pairs[id.x * 2u + 1u];
+     let v = mul_wide(a, b);
+-    answer[id.x * 6u] = v.lo;
+-    answer[id.x * 6u + 1u] = v.hi;
+-    answer[id.x * 6u + 2u] = gf64_canon(gf64_mul(a, b));
+-    answer[id.x * 6u + 3u] = gf64_canon(gf64_sqr(a));
+-    answer[id.x * 6u + 4u] = gf64_canon(gf64_reduce(U128(a,b)));
+-    answer[id.x * 6u + 5u] = gf64_canon(acc_fold(Acc(a,u32(b))));
++    answer[id.x * 7u] = v.lo;
++    answer[id.x * 7u + 1u] = v.hi;
++    answer[id.x * 7u + 2u] = gf64_canon(gf64_mul(a, b));
++    answer[id.x * 7u + 3u] = gf64_canon(gf64_sqr(a));
++    answer[id.x * 7u + 4u] = gf64_canon(gf64_reduce(U128(a,b)));
++    answer[id.x * 7u + 5u] = gf64_canon(acc_fold(Acc(a,u32(b))));
++    let bounded_b = min(b, P64 - 1lu);
++    let addend = Acc(a ^ b, u32(a ^ b));
++    answer[id.x * 7u + 6u] = gf64_canon(gf64_mul_add(a, bounded_b, addend));
+ }}
+ "#,
+         kernel_source, count
+@@ -90,7 +93,7 @@
+         contents: bytemuck::cast_slice(&inputs),
+         usage: wgpu::BufferUsages::STORAGE,
+     });
+-    let size = (count * 6 * 8) as u64;
++    let size = (count * 7 * 8) as u64;
+     let output = device.create_buffer(&wgpu::BufferDescriptor {
+         label: None,
+         size,
+@@ -138,20 +141,23 @@
+         let a = u128::from(inputs[i * 2]);
+         let b = u128::from(inputs[i * 2 + 1]);
+         let product = a * b;
++        let addend = (a ^ b) + (u128::from((a ^ b) as u32) << 64);
++        let fused = a * b.min(u128::from(p - 1)) + addend;
+         assert_eq!(
+-            &answers[i * 6..i * 6 + 6],
++            &answers[i * 7..i * 7 + 7],
+             &[
+                 product as u64,
+                 (product >> 64) as u64,
+                 (product % u128::from(p)) as u64,
+                 ((a * a) % u128::from(p)) as u64,
+                 (((b << 64) | a) % u128::from(p)) as u64,
+-                ((a + (u128::from(b as u32) << 64)) % u128::from(p)) as u64
++                ((a + (u128::from(b as u32) << 64)) % u128::from(p)) as u64,
++                (fused % u128::from(p)) as u64
+             ],
+             "pair {i}"
+         );
+     }
+     drop(mapped);
+     staging.unmap();
+-    println!("ARITHMETIC OK: {count} operand pairs, wide product / modular multiply / square / arbitrary u128 reduction / accumulator fold");
++    println!("ARITHMETIC OK: {count} operand pairs, wide product / modular multiply / square / arbitrary u128 reduction / accumulator fold / fused multiply-add");
+ }

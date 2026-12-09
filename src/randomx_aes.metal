@@ -1,0 +1,178 @@
+// AES round tables and constants from sections 3.2–3.4 of the RandomX v1 specification.
+
+constant uint aes_encrypt_table[256] = {
+    0xa56363c6u, 0x847c7cf8u, 0x997777eeu, 0x8d7b7bf6u, 0x0df2f2ffu, 0xbd6b6bd6u, 0xb16f6fdeu, 0x54c5c591u,
+    0x50303060u, 0x03010102u, 0xa96767ceu, 0x7d2b2b56u, 0x19fefee7u, 0x62d7d7b5u, 0xe6abab4du, 0x9a7676ecu,
+    0x45caca8fu, 0x9d82821fu, 0x40c9c989u, 0x877d7dfau, 0x15fafaefu, 0xeb5959b2u, 0xc947478eu, 0x0bf0f0fbu,
+    0xecadad41u, 0x67d4d4b3u, 0xfda2a25fu, 0xeaafaf45u, 0xbf9c9c23u, 0xf7a4a453u, 0x967272e4u, 0x5bc0c09bu,
+    0xc2b7b775u, 0x1cfdfde1u, 0xae93933du, 0x6a26264cu, 0x5a36366cu, 0x413f3f7eu, 0x02f7f7f5u, 0x4fcccc83u,
+    0x5c343468u, 0xf4a5a551u, 0x34e5e5d1u, 0x08f1f1f9u, 0x937171e2u, 0x73d8d8abu, 0x53313162u, 0x3f15152au,
+    0x0c040408u, 0x52c7c795u, 0x65232346u, 0x5ec3c39du, 0x28181830u, 0xa1969637u, 0x0f05050au, 0xb59a9a2fu,
+    0x0907070eu, 0x36121224u, 0x9b80801bu, 0x3de2e2dfu, 0x26ebebcdu, 0x6927274eu, 0xcdb2b27fu, 0x9f7575eau,
+    0x1b090912u, 0x9e83831du, 0x742c2c58u, 0x2e1a1a34u, 0x2d1b1b36u, 0xb26e6edcu, 0xee5a5ab4u, 0xfba0a05bu,
+    0xf65252a4u, 0x4d3b3b76u, 0x61d6d6b7u, 0xceb3b37du, 0x7b292952u, 0x3ee3e3ddu, 0x712f2f5eu, 0x97848413u,
+    0xf55353a6u, 0x68d1d1b9u, 0x00000000u, 0x2cededc1u, 0x60202040u, 0x1ffcfce3u, 0xc8b1b179u, 0xed5b5bb6u,
+    0xbe6a6ad4u, 0x46cbcb8du, 0xd9bebe67u, 0x4b393972u, 0xde4a4a94u, 0xd44c4c98u, 0xe85858b0u, 0x4acfcf85u,
+    0x6bd0d0bbu, 0x2aefefc5u, 0xe5aaaa4fu, 0x16fbfbedu, 0xc5434386u, 0xd74d4d9au, 0x55333366u, 0x94858511u,
+    0xcf45458au, 0x10f9f9e9u, 0x06020204u, 0x817f7ffeu, 0xf05050a0u, 0x443c3c78u, 0xba9f9f25u, 0xe3a8a84bu,
+    0xf35151a2u, 0xfea3a35du, 0xc0404080u, 0x8a8f8f05u, 0xad92923fu, 0xbc9d9d21u, 0x48383870u, 0x04f5f5f1u,
+    0xdfbcbc63u, 0xc1b6b677u, 0x75dadaafu, 0x63212142u, 0x30101020u, 0x1affffe5u, 0x0ef3f3fdu, 0x6dd2d2bfu,
+    0x4ccdcd81u, 0x140c0c18u, 0x35131326u, 0x2fececc3u, 0xe15f5fbeu, 0xa2979735u, 0xcc444488u, 0x3917172eu,
+    0x57c4c493u, 0xf2a7a755u, 0x827e7efcu, 0x473d3d7au, 0xac6464c8u, 0xe75d5dbau, 0x2b191932u, 0x957373e6u,
+    0xa06060c0u, 0x98818119u, 0xd14f4f9eu, 0x7fdcdca3u, 0x66222244u, 0x7e2a2a54u, 0xab90903bu, 0x8388880bu,
+    0xca46468cu, 0x29eeeec7u, 0xd3b8b86bu, 0x3c141428u, 0x79dedea7u, 0xe25e5ebcu, 0x1d0b0b16u, 0x76dbdbadu,
+    0x3be0e0dbu, 0x56323264u, 0x4e3a3a74u, 0x1e0a0a14u, 0xdb494992u, 0x0a06060cu, 0x6c242448u, 0xe45c5cb8u,
+    0x5dc2c29fu, 0x6ed3d3bdu, 0xefacac43u, 0xa66262c4u, 0xa8919139u, 0xa4959531u, 0x37e4e4d3u, 0x8b7979f2u,
+    0x32e7e7d5u, 0x43c8c88bu, 0x5937376eu, 0xb76d6ddau, 0x8c8d8d01u, 0x64d5d5b1u, 0xd24e4e9cu, 0xe0a9a949u,
+    0xb46c6cd8u, 0xfa5656acu, 0x07f4f4f3u, 0x25eaeacfu, 0xaf6565cau, 0x8e7a7af4u, 0xe9aeae47u, 0x18080810u,
+    0xd5baba6fu, 0x887878f0u, 0x6f25254au, 0x722e2e5cu, 0x241c1c38u, 0xf1a6a657u, 0xc7b4b473u, 0x51c6c697u,
+    0x23e8e8cbu, 0x7cdddda1u, 0x9c7474e8u, 0x211f1f3eu, 0xdd4b4b96u, 0xdcbdbd61u, 0x868b8b0du, 0x858a8a0fu,
+    0x907070e0u, 0x423e3e7cu, 0xc4b5b571u, 0xaa6666ccu, 0xd8484890u, 0x05030306u, 0x01f6f6f7u, 0x120e0e1cu,
+    0xa36161c2u, 0x5f35356au, 0xf95757aeu, 0xd0b9b969u, 0x91868617u, 0x58c1c199u, 0x271d1d3au, 0xb99e9e27u,
+    0x38e1e1d9u, 0x13f8f8ebu, 0xb398982bu, 0x33111122u, 0xbb6969d2u, 0x70d9d9a9u, 0x898e8e07u, 0xa7949433u,
+    0xb69b9b2du, 0x221e1e3cu, 0x92878715u, 0x20e9e9c9u, 0x49cece87u, 0xff5555aau, 0x78282850u, 0x7adfdfa5u,
+    0x8f8c8c03u, 0xf8a1a159u, 0x80898909u, 0x170d0d1au, 0xdabfbf65u, 0x31e6e6d7u, 0xc6424284u, 0xb86868d0u,
+    0xc3414182u, 0xb0999929u, 0x772d2d5au, 0x110f0f1eu, 0xcbb0b07bu, 0xfc5454a8u, 0xd6bbbb6du, 0x3a16162cu,
+};
+
+constant uint aes_decrypt_table[256] = {
+    0x50a7f451u, 0x5365417eu, 0xc3a4171au, 0x965e273au, 0xcb6bab3bu, 0xf1459d1fu, 0xab58faacu, 0x9303e34bu,
+    0x55fa3020u, 0xf66d76adu, 0x9176cc88u, 0x254c02f5u, 0xfcd7e54fu, 0xd7cb2ac5u, 0x80443526u, 0x8fa362b5u,
+    0x495ab1deu, 0x671bba25u, 0x980eea45u, 0xe1c0fe5du, 0x02752fc3u, 0x12f04c81u, 0xa397468du, 0xc6f9d36bu,
+    0xe75f8f03u, 0x959c9215u, 0xeb7a6dbfu, 0xda595295u, 0x2d83bed4u, 0xd3217458u, 0x2969e049u, 0x44c8c98eu,
+    0x6a89c275u, 0x78798ef4u, 0x6b3e5899u, 0xdd71b927u, 0xb64fe1beu, 0x17ad88f0u, 0x66ac20c9u, 0xb43ace7du,
+    0x184adf63u, 0x82311ae5u, 0x60335197u, 0x457f5362u, 0xe07764b1u, 0x84ae6bbbu, 0x1ca081feu, 0x942b08f9u,
+    0x58684870u, 0x19fd458fu, 0x876cde94u, 0xb7f87b52u, 0x23d373abu, 0xe2024b72u, 0x578f1fe3u, 0x2aab5566u,
+    0x0728ebb2u, 0x03c2b52fu, 0x9a7bc586u, 0xa50837d3u, 0xf2872830u, 0xb2a5bf23u, 0xba6a0302u, 0x5c8216edu,
+    0x2b1ccf8au, 0x92b479a7u, 0xf0f207f3u, 0xa1e2694eu, 0xcdf4da65u, 0xd5be0506u, 0x1f6234d1u, 0x8afea6c4u,
+    0x9d532e34u, 0xa055f3a2u, 0x32e18a05u, 0x75ebf6a4u, 0x39ec830bu, 0xaaef6040u, 0x069f715eu, 0x51106ebdu,
+    0xf98a213eu, 0x3d06dd96u, 0xae053eddu, 0x46bde64du, 0xb58d5491u, 0x055dc471u, 0x6fd40604u, 0xff155060u,
+    0x24fb9819u, 0x97e9bdd6u, 0xcc434089u, 0x779ed967u, 0xbd42e8b0u, 0x888b8907u, 0x385b19e7u, 0xdbeec879u,
+    0x470a7ca1u, 0xe90f427cu, 0xc91e84f8u, 0x00000000u, 0x83868009u, 0x48ed2b32u, 0xac70111eu, 0x4e725a6cu,
+    0xfbff0efdu, 0x5638850fu, 0x1ed5ae3du, 0x27392d36u, 0x64d90f0au, 0x21a65c68u, 0xd1545b9bu, 0x3a2e3624u,
+    0xb1670a0cu, 0x0fe75793u, 0xd296eeb4u, 0x9e919b1bu, 0x4fc5c080u, 0xa220dc61u, 0x694b775au, 0x161a121cu,
+    0x0aba93e2u, 0xe52aa0c0u, 0x43e0223cu, 0x1d171b12u, 0x0b0d090eu, 0xadc78bf2u, 0xb9a8b62du, 0xc8a91e14u,
+    0x8519f157u, 0x4c0775afu, 0xbbdd99eeu, 0xfd607fa3u, 0x9f2601f7u, 0xbcf5725cu, 0xc53b6644u, 0x347efb5bu,
+    0x7629438bu, 0xdcc623cbu, 0x68fcedb6u, 0x63f1e4b8u, 0xcadc31d7u, 0x10856342u, 0x40229713u, 0x2011c684u,
+    0x7d244a85u, 0xf83dbbd2u, 0x1132f9aeu, 0x6da129c7u, 0x4b2f9e1du, 0xf330b2dcu, 0xec52860du, 0xd0e3c177u,
+    0x6c16b32bu, 0x99b970a9u, 0xfa489411u, 0x2264e947u, 0xc48cfca8u, 0x1a3ff0a0u, 0xd82c7d56u, 0xef903322u,
+    0xc74e4987u, 0xc1d138d9u, 0xfea2ca8cu, 0x360bd498u, 0xcf81f5a6u, 0x28de7aa5u, 0x268eb7dau, 0xa4bfad3fu,
+    0xe49d3a2cu, 0x0d927850u, 0x9bcc5f6au, 0x62467e54u, 0xc2138df6u, 0xe8b8d890u, 0x5ef7392eu, 0xf5afc382u,
+    0xbe805d9fu, 0x7c93d069u, 0xa92dd56fu, 0xb31225cfu, 0x3b99acc8u, 0xa77d1810u, 0x6e639ce8u, 0x7bbb3bdbu,
+    0x097826cdu, 0xf418596eu, 0x01b79aecu, 0xa89a4f83u, 0x656e95e6u, 0x7ee6ffaau, 0x08cfbc21u, 0xe6e815efu,
+    0xd99be7bau, 0xce366f4au, 0xd4099feau, 0xd67cb029u, 0xafb2a431u, 0x31233f2au, 0x3094a5c6u, 0xc066a235u,
+    0x37bc4e74u, 0xa6ca82fcu, 0xb0d090e0u, 0x15d8a733u, 0x4a9804f1u, 0xf7daec41u, 0x0e50cd7fu, 0x2ff69117u,
+    0x8dd64d76u, 0x4db0ef43u, 0x544daaccu, 0xdf0496e4u, 0xe3b5d19eu, 0x1b886a4cu, 0xb81f2cc1u, 0x7f516546u,
+    0x04ea5e9du, 0x5d358c01u, 0x737487fau, 0x2e410bfbu, 0x5a1d67b3u, 0x52d2db92u, 0x335610e9u, 0x1347d66du,
+    0x8c61d79au, 0x7a0ca137u, 0x8e14f859u, 0x893c13ebu, 0xee27a9ceu, 0x35c961b7u, 0xede51ce1u, 0x3cb1477au,
+    0x59dfd29cu, 0x3f73f255u, 0x79ce1418u, 0xbf37c773u, 0xeacdf753u, 0x5baafd5fu, 0x146f3ddfu, 0x86db4478u,
+    0x81f3afcau, 0x3ec468b9u, 0x2c342438u, 0x5f40a3c2u, 0x72c31d16u, 0x0c25e2bcu, 0x8b493c28u, 0x41950dffu,
+    0x7101a839u, 0xdeb30c08u, 0x9ce4b4d8u, 0x90c15664u, 0x6184cb7bu, 0x70b632d5u, 0x745c6c48u, 0x4257b8d0u,
+};
+
+constant uint4 aes_fill_keys[4] = {
+    uint4(0x6daca553u, 0x62716609u, 0xdbb5552bu, 0xb4f44917u),
+    uint4(0x6d7caf07u, 0x846a710du, 0x1725d378u, 0x0da1dc4eu),
+    uint4(0x3f1262f1u, 0x9f947ec6u, 0xf4c0794fu, 0x3e20e345u),
+    uint4(0x6aef8135u, 0xb1ba317cu, 0x16314c88u, 0x49169154u),
+};
+
+constant uint4 aes_program_keys0[4] = {
+    uint4(0x6421aaddu, 0xd1833ddbu, 0x2f546d2bu, 0x99e5d23fu),
+    uint4(0xb20e3450u, 0xb6913f55u, 0x06f79d53u, 0xa5dfcde5u),
+    uint4(0x5c3ed904u, 0x515e7bafu, 0x0aa4679fu, 0x171c02bfu),
+    uint4(0x85623763u, 0xe78f5d08u, 0xcd673785u, 0xd8ded291u),
+};
+
+constant uint4 aes_program_keys4[4] = {
+    uint4(0xb5826f73u, 0xe3d6a7a6u, 0x3d518b6du, 0x229effb4u),
+    uint4(0xc7566bf3u, 0x9c10b3d9u, 0xe9024d4eu, 0xb272b7d2u),
+    uint4(0xf273c9e7u, 0xf765a38bu, 0x2ba9660au, 0xf63befa7u),
+    uint4(0x7a7cd609u, 0x915839deu, 0x0c06d1fdu, 0xc0b0762du),
+};
+
+constant uint4 aes_hash_state[4] = {
+    uint4(0x92b52c0du, 0x9fa856deu, 0xcc82db47u, 0xd7983aadu),
+    uint4(0x338d996eu, 0x15c7b798u, 0xf59e125au, 0xace78057u),
+    uint4(0x6a770017u, 0xae62c7d0u, 0x5079506bu, 0xe8a07ce4u),
+    uint4(0x630a240cu, 0x07ad828du, 0x79a10005u, 0x7e994948u),
+};
+
+constant uint4 aes_hash_keys[2] = {
+    uint4(0xf6fa8389u, 0x8b24949fu, 0x90dc56bfu, 0x06890201u),
+    uint4(0x61b263d1u, 0x51f4e03cu, 0xee1043c6u, 0xed18f99bu),
+};
+
+uint aes_column(uint4 input, uint col, constant const uint *table, bool inverse) {
+    uint direction = inverse ? 3u : 1u;
+    return table[input[col] & 255u]
+        ^ rotate(table[(input[(col + direction) & 3u] >> 8) & 255u], 8u)
+        ^ rotate(table[(input[(col + 2u) & 3u] >> 16) & 255u], 16u)
+        ^ rotate(table[input[(col + 3u * direction) & 3u] >> 24], 24u);
+}
+
+uint4 aes_round(uint4 input, uint4 key, bool inverse) {
+    constant const uint *table = inverse ? aes_decrypt_table : aes_encrypt_table;
+    return key ^ uint4(aes_column(input, 0, table, inverse),
+                       aes_column(input, 1, table, inverse),
+                       aes_column(input, 2, table, inverse),
+                       aes_column(input, 3, table, inverse));
+}
+
+constant uint scratchpad_blocks = 2097152 / 64;
+
+void fill_scratchpad(thread ulong *seed, device ulong *scratchpad) {
+    uint4 state[4];
+    for (uint lane = 0; lane < 4; ++lane) {
+        state[lane] = as_type<uint4>(ulong2(seed[2 * lane], seed[2 * lane + 1]));
+    }
+    device uint4 *blocks = reinterpret_cast<device uint4 *>(scratchpad);
+    for (uint block = 0; block < scratchpad_blocks; ++block) {
+        for (uint lane = 0; lane < 4; ++lane) {
+            state[lane] = aes_round(state[lane], aes_fill_keys[lane], (lane & 1) == 0);
+            blocks[4 * block + lane] = state[lane];
+        }
+    }
+    for (uint lane = 0; lane < 4; ++lane) {
+        ulong2 words = as_type<ulong2>(state[lane]);
+        seed[2 * lane] = words[0];
+        seed[2 * lane + 1] = words[1];
+    }
+}
+
+void fill_program(thread const ulong *seed, thread ulong *program) {
+    uint4 state[4];
+    for (uint lane = 0; lane < 4; ++lane) {
+        state[lane] = as_type<uint4>(ulong2(seed[2 * lane], seed[2 * lane + 1]));
+    }
+    // A 128-byte configuration followed by 256 eight-byte instructions.
+    for (uint block = 0; block < 34; ++block) {
+        for (uint lane = 0; lane < 4; ++lane) {
+            for (uint round = 0; round < 4; ++round) {
+                uint4 key = lane < 2 ? aes_program_keys0[round] : aes_program_keys4[round];
+                state[lane] = aes_round(state[lane], key, (lane & 1) == 0);
+            }
+            ulong2 words = as_type<ulong2>(state[lane]);
+            program[8 * block + 2 * lane] = words[0];
+            program[8 * block + 2 * lane + 1] = words[1];
+        }
+    }
+}
+
+void hash_scratchpad(device const ulong *scratchpad, thread ulong *result) {
+    uint4 state[4];
+    for (uint lane = 0; lane < 4; ++lane) state[lane] = aes_hash_state[lane];
+    device const uint4 *blocks = reinterpret_cast<device const uint4 *>(scratchpad);
+    for (uint block = 0; block < scratchpad_blocks; ++block) {
+        for (uint lane = 0; lane < 4; ++lane) {
+            state[lane] = aes_round(state[lane], blocks[4 * block + lane], (lane & 1) != 0);
+        }
+    }
+    for (uint lane = 0; lane < 4; ++lane) {
+        state[lane] = aes_round(state[lane], aes_hash_keys[0], (lane & 1) != 0);
+        state[lane] = aes_round(state[lane], aes_hash_keys[1], (lane & 1) != 0);
+        ulong2 words = as_type<ulong2>(state[lane]);
+        result[2 * lane] = words[0];
+        result[2 * lane + 1] = words[1];
+    }
+}

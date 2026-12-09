@@ -1,0 +1,19 @@
+[package]
+name = "randomx-metal-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+rx0 = ["dep:serde", "dep:serde_json"]
+
+[dependencies]
+objc2 = "0.6.5"
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSString"] }
+objc2-metal = { version = "0.3.2", default-features = false, features = [
+    "std", "objc2-core-foundation", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder",
+    "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePipeline", "MTLDevice",
+    "MTLLibrary", "MTLResource", "MTLTypes",
+] }
