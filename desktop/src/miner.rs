@@ -4,12 +4,15 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
+    sync::mpsc::{self, Receiver, Sender},
+    thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime},
 };
 
 const EXECUTABLE: &str = "quantus-miner";
 pub const ENDPOINT: &str = "quantus.unmineable.com:3333";
 pub const BENCHMARK_SECONDS: &str = "30";
+pub const GPU_BATCH_SIZE: &str = "2000000";
 
 #[derive(Clone)]
 pub struct Paths {
@@ -25,23 +28,50 @@ impl Paths {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn installed(home: &Path) -> Self {
+        Self {
+            root: home.to_owned(),
+            directory: home.join("Library/Application Support/Quantus Metal"),
+        }
+    }
+
     fn log_path(&self, activity: Activity) -> PathBuf {
         self.directory.join(match activity {
             Activity::Benchmark => "desktop-benchmark.log",
-            Activity::Pool(_) => "desktop-pool.log",
+            Activity::Pool => "desktop-pool.log",
         })
     }
 
     pub fn address(&self) -> String {
-        let file = self
-            .root
-            .join("target/mining/unmineable-first-sol-verification.json");
-        fs::read(file)
-            .ok()
-            .and_then(|source| serde_json::from_slice::<SavedAddress>(&source).ok())
-            .map(|saved| saved.address)
-            .filter(|address| valid_address(address))
-            .unwrap_or_default()
+        if let Ok(saved) = fs::read_to_string(self.directory.join("sol-address.txt"))
+            && valid_address(saved.trim())
+        {
+            return saved.trim().to_owned();
+        }
+        [
+            self.directory.join("new-sol-2m-verification.json"),
+            self.root
+                .join("target/mining/unmineable-first-sol-verification.json"),
+        ]
+        .iter()
+        .find_map(|file| {
+            let source = fs::read(file).ok()?;
+            let saved: SavedAddress = serde_json::from_slice(&source).ok()?;
+            valid_address(&saved.address).then_some(saved.address)
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn save_address(&self, address: &str) -> io::Result<()> {
+        if !valid_address(address) {
+            return Err(io::Error::other("La dirección SOL no es válida."));
+        }
+        fs::create_dir_all(&self.directory)?;
+        fs::write(
+            self.directory.join("sol-address.txt"),
+            format!("{address}\n"),
+        )
     }
 
     fn engine(&self) -> PathBuf {
@@ -54,7 +84,7 @@ impl Paths {
 
     pub fn inspect(&self) -> Snapshot {
         let started = Instant::now();
-        let pool = self.log(Activity::Pool(SessionMode::default()));
+        let pool = self.log(Activity::Pool);
         let benchmark = self.log(Activity::Benchmark);
         Snapshot {
             started,
@@ -89,7 +119,7 @@ impl Paths {
             Activity::Benchmark => {
                 command.args(["benchmark", "--duration", BENCHMARK_SECONDS]);
             }
-            Activity::Pool(_) => {
+            Activity::Pool => {
                 if !valid_address(address) {
                     return Err(io::Error::other(
                         "Introduce una dirección pública de Solana válida.",
@@ -107,10 +137,18 @@ impl Paths {
             }
         }
         let started = Instant::now();
-        let output = File::create(self.log_path(activity))?;
+        let log = self.log_path(activity);
+        let output = File::create(&log)?;
         let child = command
             .current_dir(&self.root)
-            .args(["--cpu-workers", "0", "--gpu-devices", "1"])
+            .args([
+                "--cpu-workers",
+                "0",
+                "--gpu-devices",
+                "1",
+                "--gpu-batch-size",
+                GPU_BATCH_SIZE,
+            ])
             .env("WGPU_BACKEND", "metal")
             .env("RUST_LOG", "info")
             .env("RUST_LOG_STYLE", "never")
@@ -118,11 +156,19 @@ impl Paths {
             .stdout(Stdio::from(output.try_clone()?))
             .stderr(Stdio::from(output))
             .spawn()?;
-        Ok(Managed {
+        let (stop, receiver) = mpsc::channel();
+        let mut running = Running {
             child,
+            _guard: guard,
+        };
+        let monitor = thread::Builder::new()
+            .name("quantus-monitor".into())
+            .spawn(move || running.monitor(receiver))?;
+        Ok(Managed {
+            monitor: Some(monitor),
+            stop,
             activity,
             started,
-            _guard: guard,
         })
     }
 }
@@ -130,72 +176,88 @@ impl Paths {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Activity {
     Benchmark,
-    Pool(SessionMode),
+    Pool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum SessionMode {
-    #[default]
-    FirstShare,
-    FiveMinutes,
-    ThirtyMinutes,
-}
-
-impl SessionMode {
-    fn duration(self) -> Duration {
-        Duration::from_secs(match self {
-            Self::FirstShare => 172800,
-            Self::FiveMinutes => 300,
-            Self::ThirtyMinutes => 1800,
-        })
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::FirstShare => "Primera participación",
-            Self::FiveMinutes => "5 minutos",
-            Self::ThirtyMinutes => "30 minutos",
-        }
-    }
+pub enum End {
+    Exited(ExitStatus),
+    Stopped,
 }
 
 pub struct Managed {
-    child: Child,
+    monitor: Option<JoinHandle<io::Result<End>>>,
+    stop: Sender<()>,
     pub activity: Activity,
     pub started: Instant,
-    _guard: File,
 }
 
 impl Managed {
-    pub fn pool_end_reason(&self, accepted: u64) -> Option<&'static str> {
-        let Activity::Pool(mode) = self.activity else {
-            return None;
-        };
-        if mode == SessionMode::FirstShare && accepted > 0 {
-            Some("Primera participación aceptada. Consulta el saldo en unMineable.")
-        } else if self.started.elapsed() >= mode.duration() {
-            Some("Se alcanzó el límite de duración de la sesión.")
-        } else {
-            None
+    pub fn ended(&mut self) -> Option<io::Result<End>> {
+        self.monitor
+            .as_ref()
+            .filter(|monitor| monitor.is_finished())?;
+        Some(self.join())
+    }
+
+    pub fn stop(&mut self) -> io::Result<End> {
+        let _ = self.stop.send(());
+        self.join()
+    }
+
+    fn join(&mut self) -> io::Result<End> {
+        self.monitor
+            .take()
+            .ok_or_else(|| io::Error::other("La sesión ya terminó."))?
+            .join()
+            .map_err(|_| io::Error::other("Falló el monitor de Quantus."))?
+    }
+}
+
+impl Drop for Managed {
+    fn drop(&mut self) {
+        if self.monitor.is_some() {
+            let _ = self.stop();
+        }
+    }
+}
+
+struct Running {
+    child: Child,
+    _guard: File,
+}
+
+impl Running {
+    fn monitor(&mut self, stop: Receiver<()>) -> io::Result<End> {
+        loop {
+            if let Some(status) = self.child.try_wait()? {
+                return Ok(End::Exited(status));
+            }
+            match stop.recv_timeout(Duration::from_millis(100)) {
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                _ => {
+                    self.kill()?;
+                    return Ok(End::Stopped);
+                }
+            }
         }
     }
 
-    pub fn stopped(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.child.try_wait()
-    }
-
-    pub fn stop(&mut self) -> io::Result<()> {
+    fn kill(&mut self) -> io::Result<()> {
         if self.child.try_wait()?.is_none() {
-            self.child.kill()?;
+            if let Err(error) = self.child.kill()
+                && self.child.try_wait()?.is_none()
+            {
+                return Err(error);
+            }
             self.child.wait()?;
         }
         Ok(())
     }
 }
 
-impl Drop for Managed {
+impl Drop for Running {
     fn drop(&mut self) {
-        let _ = self.stop();
+        let _ = self.kill();
     }
 }
 
@@ -373,6 +435,74 @@ mod tests {
         assert_eq!(log.rate, Some(12_900_000.0));
         assert_eq!(log.hashes, Some(387_533_141));
         assert_eq!(log.accepted, 0);
+    }
+
+    #[test]
+    fn closing_dashboard_stops_and_reaps_its_worker() -> io::Result<()> {
+        let guard = std::env::temp_dir().join(format!("quantus-exit-{}", std::process::id()));
+        let mut worker = Running {
+            child: Command::new("/bin/sleep").arg("10").spawn()?,
+            _guard: File::create(&guard)?,
+        };
+        let started = Instant::now();
+        let (stop, receiver) = mpsc::channel();
+        let (confirmed, stopped) = mpsc::channel();
+        let monitor = thread::spawn(move || {
+            let end = worker.monitor(receiver)?;
+            confirmed
+                .send(matches!(end, End::Stopped) && worker.child.try_wait()?.is_some())
+                .unwrap();
+            Ok(end)
+        });
+        drop(Managed {
+            monitor: Some(monitor),
+            stop,
+            activity: Activity::Benchmark,
+            started,
+        });
+        fs::remove_file(guard)?;
+        assert_eq!(stopped.try_recv(), Ok(true));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        Ok(())
+    }
+
+    #[test]
+    fn pool_continues_after_accepted_shares_until_stopped() -> io::Result<()> {
+        let directory =
+            std::env::temp_dir().join(format!("quantus-monitor-{}", std::process::id()));
+        fs::create_dir(&directory)?;
+        let log = directory.join("pool.log");
+        let guard = File::create(directory.join("lock"))?;
+        let child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf 'accepted (1/1) job sample (10 ms)\\n'; exec /bin/sleep 10",
+            ])
+            .stdout(File::create(&log)?)
+            .spawn()?;
+        let mut running = Running {
+            child,
+            _guard: guard,
+        };
+        let (stop, receiver) = mpsc::channel();
+        let started = Instant::now();
+        let monitor = thread::spawn(move || running.monitor(receiver));
+        let mut session = Managed {
+            monitor: Some(monitor),
+            stop,
+            activity: Activity::Pool,
+            started: started - Duration::from_secs(3600),
+        };
+        while read_log(&log).accepted == 0 && started.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(read_log(&log).accepted, 1);
+        thread::sleep(Duration::from_millis(250));
+        assert!(session.ended().is_none());
+        assert!(matches!(session.stop()?, End::Stopped));
+        fs::remove_dir_all(directory)?;
+        assert!(started.elapsed() < Duration::from_secs(5));
+        Ok(())
     }
 
     #[test]

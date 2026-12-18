@@ -13,6 +13,7 @@ use std::{
     error::Error,
     ffi::{c_uint, c_ulong, c_void},
     ptr::{self, NonNull},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -39,6 +40,7 @@ type Buffer = Retained<ProtocolObject<dyn MTLBuffer>>;
 type Pipeline = Retained<ProtocolObject<dyn MTLComputePipelineState>>;
 
 unsafe extern "C" {
+    fn getpagesize() -> std::ffi::c_int;
     fn randomx_alloc_cache(flags: c_uint) -> *mut c_void;
     fn randomx_init_cache(cache: *mut c_void, key: *const u8, key_size: usize);
     fn randomx_release_cache(cache: *mut c_void);
@@ -89,6 +91,9 @@ impl ReferenceVm<'_> {
 // initialize disjoint ranges, an operation supported by the RandomX C API.
 unsafe impl Sync for Cache {}
 unsafe impl Sync for Dataset {}
+// After initialization the dataset is immutable. RandomX releases ordinary
+// heap memory and does not require destruction on the allocating thread.
+unsafe impl Send for Dataset {}
 
 impl Drop for Cache {
     fn drop(&mut self) {
@@ -103,7 +108,7 @@ impl Drop for Dataset {
 }
 
 impl Dataset {
-    fn build(key: &[u8]) -> Result<Self, Box<dyn Error>> {
+    fn build(key: &[u8]) -> Result<Arc<Self>, Box<dyn Error>> {
         const RANDOMX_FLAG_JIT: c_uint = 8;
         let cache = Cache(
             NonNull::new(unsafe { randomx_alloc_cache(RANDOMX_FLAG_JIT) })
@@ -128,7 +133,7 @@ impl Dataset {
                 scope.spawn(move || dataset.initialize_range(cache, start, end - start));
             }
         });
-        Ok(dataset)
+        Ok(Arc::new(dataset))
     }
 
     fn initialize_range(&self, cache: &Cache, start: c_ulong, count: c_ulong) {
@@ -148,7 +153,7 @@ impl Dataset {
     }
 
     fn upload(
-        &self,
+        self: &Arc<Self>,
         device: &ProtocolObject<dyn MTLDevice>,
     ) -> Result<[Buffer; 3], Box<dyn Error>> {
         let memory = unsafe { randomx_get_dataset_memory(self.0.as_ptr()) };
@@ -164,11 +169,49 @@ impl Dataset {
             };
             Ok::<_, Box<dyn Error>>(buffer)
         };
-        Ok([
-            copy(0, DATASET_CHUNK)?,
-            copy(DATASET_CHUNK, DATASET_CHUNK)?,
-            copy(2 * DATASET_CHUNK, DATASET_SIZE - 2 * DATASET_CHUNK)?,
-        ])
+        // Metal requires page-aligned pointers and lengths. RandomX only
+        // promises cache-line alignment. Never round the short tail up beyond
+        // its allocation, and fall back to copying on incompatible devices.
+        let page = unsafe { getpagesize() } as usize;
+        let mut shared = 0;
+        let mut chunk = |offset: usize, length: usize| {
+            let ptr = unsafe { memory.add(offset) };
+            if device.hasUnifiedMemory()
+                && ptr.addr().is_multiple_of(page)
+                && length.is_multiple_of(page)
+            {
+                // Metal copies this block and releases its Arc when the last
+                // buffer reference (including outstanding commands) is gone.
+                let owner = Arc::clone(self);
+                let release = block2::RcBlock::new(move |_: NonNull<c_void>, _: usize| {
+                    let _ = &owner;
+                });
+                // Only the immutable dataset arguments in rx0_program use
+                // these buffers. The CPU reference is also read-only.
+                if let Some(buffer) = unsafe {
+                    device.newBufferWithBytesNoCopy_length_options_deallocator(
+                        NonNull::new(ptr.cast_mut().cast()).unwrap(),
+                        length,
+                        MTLResourceOptions::StorageModeShared,
+                        Some(&release),
+                    )
+                } {
+                    shared += length;
+                    return Ok::<_, Box<dyn Error>>(buffer);
+                }
+            }
+            copy(offset, length)
+        };
+        let buffers = [
+            chunk(0, DATASET_CHUNK)?,
+            chunk(DATASET_CHUNK, DATASET_CHUNK)?,
+            chunk(2 * DATASET_CHUNK, DATASET_SIZE - 2 * DATASET_CHUNK)?,
+        ];
+        println!(
+            "RandomX dataset shared without copying: {} MiB",
+            shared >> 20
+        );
+        Ok(buffers)
     }
 }
 
@@ -688,10 +731,10 @@ pub(crate) fn profile(count: usize, groups: &[usize]) -> Result<(), Box<dyn Erro
     let hasher = MetalHasher::load()?;
     let template = decode_hex(&pool.blob)?;
     let offset = pool.nonce_offset_bytes;
-    let mut inputs = vec![template; count];
     if count == 0 || count > MAX_BATCH_SIZE || groups.is_empty() {
         return Err("Invalid profiling batch or threadgroup sizes".into());
     }
+    let mut inputs = vec![template; count];
     for (slot, input) in inputs.iter_mut().enumerate() {
         input[offset..offset + 4].copy_from_slice(&(slot as u32).to_le_bytes());
     }
@@ -752,6 +795,30 @@ impl MiningStats {
     }
 }
 
+fn mining_inputs(slots: &mut [Vec<u8>], nonces: std::ops::Range<u64>) -> &[Vec<u8>] {
+    use crate::stratum::NONCE_OFFSET;
+    let active = &mut slots[..(nonces.end - nonces.start) as usize];
+    for (input, nonce) in active.iter_mut().zip(nonces) {
+        input[NONCE_OFFSET..NONCE_OFFSET + 4].copy_from_slice(&(nonce as u32).to_le_bytes());
+    }
+    active
+}
+
+#[test]
+fn reused_slots_match_captured_inputs() -> Result<(), Box<dyn Error>> {
+    let job = fixtures()?.unmineable_job;
+    let mut slots = vec![decode_hex(&job.blob)?; 2];
+    let inputs = mining_inputs(&mut slots, 0..2);
+    assert_eq!(inputs[0], decode_hex(&job.vectors[0].input_hex)?);
+    assert_eq!(inputs[1], decode_hex(&job.vectors[1].input_hex)?);
+    for vector in &job.vectors[2..] {
+        let nonce = u32::from_le_bytes(decode_hex(&vector.nonce_hex)?.try_into().unwrap()) as u64;
+        let inputs = mining_inputs(&mut slots, nonce..nonce + 1);
+        assert_eq!(inputs, &[decode_hex(&vector.input_hex)?]);
+    }
+    Ok(())
+}
+
 fn mine_session(
     hasher: &MetalHasher,
     login: &str,
@@ -761,7 +828,7 @@ fn mine_session(
     reduced_duty: bool,
     stats: &mut MiningStats,
 ) -> Result<(), Box<dyn Error>> {
-    use crate::stratum::{Client, Job, NONCE_OFFSET};
+    use crate::stratum::{Client, Job};
     const COUNT: usize = 32;
     let mut client = Client::connect(endpoint, login)?;
     let batch = hasher.batch(COUNT, COUNT * 408, 1)?;
@@ -769,6 +836,7 @@ fn mine_session(
     let mut cpu_dataset = None;
     let mut seed = None;
     let mut current: Option<Job> = None;
+    let mut slots = vec![Vec::new(); COUNT];
     let mut next_nonce = 0;
     let mut end_nonce = 0;
     let mut last_report = Instant::now();
@@ -779,6 +847,9 @@ fn mine_session(
         if current.as_ref() != Some(&client.job) {
             let job = client.job.clone();
             (next_nonce, end_nonce) = job.nonce_range();
+            for slot in &mut slots {
+                slot.clone_from(&job.blob);
+            }
             println!(
                 "rx/0 job at height {:?} | difficulty {}",
                 job.height,
@@ -803,18 +874,13 @@ fn mine_session(
         }
 
         let batch_end = (next_nonce + COUNT as u64).min(end_nonce);
-        let inputs: Vec<_> = (next_nonce..batch_end)
-            .map(|nonce| {
-                let mut input = job.blob.clone();
-                input[NONCE_OFFSET..NONCE_OFFSET + 4]
-                    .copy_from_slice(&(nonce as u32).to_le_bytes());
-                input
-            })
-            .collect();
+        // The job template stays fixed between batches, including the last
+        // partial batch. Only the nonce changes for each active slot.
+        let inputs = mining_inputs(&mut slots, next_nonce..batch_end);
         let result = autoreleasepool(|_| {
             hasher.hash_batch(
                 &batch,
-                &inputs,
+                inputs,
                 gpu_dataset.as_ref().expect("loaded dataset"),
             )
         })?;

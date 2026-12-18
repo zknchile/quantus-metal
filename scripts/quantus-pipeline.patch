@@ -1,0 +1,234 @@
+diff --git a/crates/engine-gpu/src/lib.rs b/crates/engine-gpu/src/lib.rs
+--- a/crates/engine-gpu/src/lib.rs
++++ b/crates/engine-gpu/src/lib.rs
+@@ -25,6 +25,8 @@
+     pipeline: wgpu::ComputePipeline,
+
+     input_usage: wgpu::BufferUsages,
++
++    pipeline_batches: bool,
+
+     // Cached vendor configuration
+     optimal_workgroups: u32,
+@@ -57,7 +59,7 @@
+ // where multiple engines exist in one process).
+ thread_local! {
+     static ASSIGNED_GPU_DEVICE: RefCell<Option<(usize, usize)>> = const { RefCell::new(None) };
+-    static WORKER_RESOURCES: RefCell<Option<(usize, GpuResources)>> = const { RefCell::new(None) };
++    static WORKER_RESOURCES: RefCell<Option<(usize, [GpuResources; 2])>> = const { RefCell::new(None) };
+     /// Engine id whose GPU device was lost/unresponsive for this worker thread.
+     static DEVICE_LOST: RefCell<Option<usize>> = const { RefCell::new(None) };
+ }
+@@ -448,6 +450,7 @@
+                     device,
+                     queue,
+                     pipeline,
++                    pipeline_batches: kernel == Kernel::Apple,
+                     optimal_workgroups,
+                     input_usage: if kernel == Kernel::Apple {
+                         wgpu::BufferUsages::UNIFORM
+@@ -598,25 +601,20 @@
+             match &*resources {
+                 Some((engine_id, res)) if *engine_id == self.engine_id => res.clone(),
+                 _ => {
+-                    let res = gpu_ctx.create_resources();
++                    let res = std::array::from_fn(|_| gpu_ctx.create_resources());
+                     *resources = Some((self.engine_id, res.clone()));
+                     res
+                 }
+             }
+         });
+
+-        // Pre-convert target (only needs to be done once per job)
+-        let target_bytes = ctx.target.to_little_endian();
+-        let mut target_u32s = [0u32; 16];
+-        for i in 0..16 {
+-            let chunk = &target_bytes[i * 4..(i + 1) * 4];
+-            target_u32s[i] = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+-        }
+-        gpu_ctx.queue.write_buffer(
+-            &resources.target_buffer,
+-            0,
+-            bytemuck::cast_slice(&target_u32s),
+-        );
++        let pipeline = self.throttle_ms == 0 && gpu_ctx.pipeline_batches;
++        for slot in &resources {
++            gpu_ctx
++                .queue
++                .write_buffer(&slot.target_buffer, 0, &ctx.target.to_little_endian());
++        }
++        let mut pending = None;
+
+         let search_start = std::time::Instant::now();
+         let mut total_hashes: u64 = 0;
+@@ -652,27 +650,31 @@
+                 };
+             }
+
+-            // Calculate batch range. The batch is additionally clamped so nonce
+-            // increments never carry into the high 256 bits, which the midstate
+-            // precompute (and the kernels) rely on.
+-            let remaining = range
+-                .end
+-                .saturating_sub(current_start)
+-                .saturating_add(U512::one());
+-            let headroom =
+-                (U512::one() << 256) - (current_start & ((U512::one() << 256) - U512::one()));
+-            let cap = remaining.min(headroom);
+-            let batch_size_u512 = U512::from(self.batch_size);
+-            let this_batch_size: u32 = if cap > batch_size_u512 {
+-                self.batch_size
+-            } else {
+-                // cap fits in u32 since it's <= batch_size which is u32
+-                cap.low_u32()
++            // Encode the next batch while Metal computes the current one.
++            // Submit it only after checking the previous result and cancellation.
++            // Writes to a discarded slot are overwritten on the next job.
++            let slot = (batch_num % 2) as usize;
++            let prepare = |index: usize, start: U512| {
++                let size = batch_len(start, range.end, self.batch_size);
++                prepare_batch(gpu_ctx, &resources[index], ctx, start, size)
+             };
+-
+-            // Run single batch
+-            let batch_result =
+-                run_single_batch(gpu_ctx, &resources, ctx, current_start, this_batch_size);
++            let batch = pending
++                .take()
++                .unwrap_or_else(|| prepare(slot, current_start));
++            let submission = gpu_ctx.queue.submit(Some(batch.command));
++            let next = current_start
++                .checked_add(U512::from(batch.dispatch.size))
++                .filter(|next| *next <= range.end);
++            if pipeline && !cancel.is_cancelled() {
++                pending = next.map(|start| prepare(1 - slot, start));
++            }
++            let batch_result = read_batch(
++                gpu_ctx,
++                &resources[slot],
++                current_start,
++                submission,
++                batch.dispatch,
++            );
+
+             match batch_result {
+                 BatchResult::Found {
+@@ -723,8 +725,9 @@
+             }
+
+             // Move to next batch
+-            current_start = current_start.saturating_add(U512::from(this_batch_size));
+             batch_num += 1;
++            let Some(next) = next else { break };
++            current_start = next;
+
+             // Apply throttle delay between batches (if configured and more batches remain)
+             // Sleep in small increments to remain responsive to cancellation
+@@ -792,14 +795,35 @@
+     DeviceLost,
+ }
+
+-/// Run a single batch of GPU computation
+-fn run_single_batch(
++// A midstate is valid only until the high 256 bits of the nonce change.
++fn batch_len(start: U512, end: U512, limit: u32) -> u32 {
++    let boundary = U512::one() << 256;
++    let headroom = boundary - (start & (boundary - U512::one()));
++    (end - start)
++        .saturating_add(U512::one())
++        .min(headroom)
++        .min(U512::from(limit))
++        .low_u32()
++}
++
++struct PreparedBatch {
++    command: wgpu::CommandBuffer,
++    dispatch: Dispatch,
++}
++
++struct Dispatch {
++    size: u32,
++    threads: u64,
++    per_thread: u32,
++}
++
++fn prepare_batch(
+     gpu_ctx: &GpuContext,
+     resources: &GpuResources,
+     ctx: &JobContext,
+     batch_start: U512,
+     batch_size: u32,
+-) -> BatchResult {
++) -> PreparedBatch {
+     // Calculate dispatch configuration for this batch
+     let threads_per_workgroup = 256u32;
+     let limits = gpu_ctx.device.limits();
+@@ -845,7 +869,7 @@
+         .queue
+         .write_buffer(&resources.results_buffer, 0, &ZEROS);
+
+-    // Create and submit command buffer
++    // Encode the computation and readback
+     let mut encoder = gpu_ctx
+         .device
+         .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+@@ -866,9 +890,29 @@
+         RESULTS_SIZE as u64,
+     );
+
+-    gpu_ctx.queue.submit(Some(encoder.finish()));
+-
+-    // Wait for GPU to complete (blocking)
++    PreparedBatch {
++        command: encoder.finish(),
++        dispatch: Dispatch {
++            size: batch_size,
++            threads: total_threads,
++            per_thread: nonces_per_thread,
++        },
++    }
++}
++
++fn read_batch(
++    gpu_ctx: &GpuContext,
++    resources: &GpuResources,
++    batch_start: U512,
++    submission: wgpu::SubmissionIndex,
++    dispatch: Dispatch,
++) -> BatchResult {
++    let Dispatch {
++        size: batch_size,
++        threads: total_threads,
++        per_thread: nonces_per_thread,
++    } = dispatch;
++    // Map only when consuming. Early cancellation never leaves a pending map.
+     let buffer_slice = resources.staging_buffer.slice(..);
+     // Use atomic to track completion: 0 = pending, 1 = success, 2 = error
+     let map_status = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+@@ -882,7 +926,7 @@
+     let max_poll_duration = std::time::Duration::from_secs(30);
+     let final_status = loop {
+         let _ = gpu_ctx.device.poll(wgpu::PollType::Wait {
+-            submission_index: None,
++            submission_index: Some(submission.clone()),
+             timeout: Some(std::time::Duration::from_millis(10)),
+         });
+
+diff --git a/crates/miner-cli/src/main.rs b/crates/miner-cli/src/main.rs
+--- a/crates/miner-cli/src/main.rs
++++ b/crates/miner-cli/src/main.rs
+@@ -500,7 +500,13 @@
+     // size internally, but tiny flags don't turn per-call harness overhead into
+     // the measured quantity.
+     let cpu_chunk = cpu_batch_size.max(10_000);
+-    let gpu_chunk = (gpu_batch_size as u64).max(1_000_000);
++    // Exercise multiple batches per call, as in the pool worker. Cancellation
++    // is still checked between individual batches by the Metal engine.
++    let gpu_chunk = if cfg!(target_os = "macos") && !cuda_gpu {
++        u64::from(gpu_batch_size).max(1_000_000) * 8
++    } else {
++        u64::from(gpu_batch_size).max(1_000_000)
++    };
+
+     for worker_id in 0..total_workers {
+         let (engine, nonces_per_batch) = if worker_id < effective_cpu_workers {

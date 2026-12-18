@@ -2,32 +2,49 @@
 
 Quantus Metal is an experimental GPU mining and proof-of-work benchmarking project for Apple Silicon. The Rust and GPUI desktop app runs a patched Quantus QPoW miner through wgpu's Metal backend. A separate command-line probe tests a Metal implementation of RandomX `rx/0` against the CPU reference.
 
-## Requirements
+## Install the macOS release
 
-- A Mac with Apple Silicon and macOS.
-- A recent stable Rust toolchain with Cargo, Git, and the Xcode Command Line Tools.
-- CMake for the optional RandomX reference build.
+1. Download `Quantus-Metal-macos-arm64.zip` from [GitHub Releases](https://github.com/zknchile/quantus-metal/releases/latest), extract it, and move `Quantus Metal.app` to Applications.
+2. Install stable Rust with Cargo, Git, and the Xcode Command Line Tools. Clone this repository at the matching release tag and run the engine installer from the checkout:
 
-## Build and run the desktop app
+   ```sh
+   git clone --branch v0.1.0 https://github.com/zknchile/quantus-metal.git
+   cd quantus-metal
+   ./scripts/setup-quantus.sh --install
+   ```
 
-Run these commands from the repository root:
+3. Open **Quantus Metal** and select **Benchmark local** to test the GPU. The app keeps its engine, session logs, and saved public address in `~/Library/Application Support/Quantus Metal/`.
+
+The release includes the Apple Silicon desktop app and its Dock icon. The installer builds the patched Quantus engine on your Mac. The app ZIP uses an ad hoc signature and is distributed without Apple notarization. The RandomX probe is available through a separate source build.
+
+## Build and run from source
+
+Use an Apple Silicon Mac with stable Rust, Git, and the Xcode Command Line Tools. The optional RandomX reference build also requires CMake. Run these commands from the repository root:
 
 ```sh
 ./scripts/setup-quantus.sh
-cargo build --release --locked --manifest-path desktop/Cargo.toml --target-dir target/desktop
-./target/desktop/release/randomx-metal-desktop
+./scripts/build-desktop.sh
+open "target/desktop/Quantus Metal.app"
 ```
 
-The setup script downloads and verifies a pinned revision of [Quantus Miner](https://github.com/Quantus-Network/quantus-miner) and the [MacDualMiner Stratum patch](https://github.com/becomethesolution/macdualminer/blob/ab5bee6d7676ce3dfd931994520f512282b1a2d3/scripts/quantus-pool.patch). It applies both the upstream pool integration and this project's [Poseidon2 patch](scripts/quantus-poseidon2-metal.patch), then builds the engine at `target/quantus/quantus-miner`. The Poseidon2 patch changes how the GPU accumulates and reduces Goldilocks field products and adds a CPU reference comparison to the arithmetic test.
+The setup script downloads and verifies a pinned revision of [Quantus Miner](https://github.com/Quantus-Network/quantus-miner) and the [MacDualMiner Stratum patch](https://github.com/becomethesolution/macdualminer/blob/ab5bee6d7676ce3dfd931994520f512282b1a2d3/scripts/quantus-pool.patch). It applies the upstream pool integration, the [Poseidon2 patch](scripts/quantus-poseidon2-metal.patch) and the [Metal batch preparation patch](scripts/quantus-pipeline.patch), then builds the engine at `target/quantus/quantus-miner`. The Poseidon2 patch changes how the GPU accumulates and reduces Goldilocks field products and adds a CPU reference comparison to the arithmetic test. It applies the S-box directly to lane zero in all rounds and processes the other eleven lanes only in full rounds.
 
-The desktop interface is in Spanish.
+On Metal, the CPU prepares the next command buffer while the GPU computes the current batch. The worker checks the previous result and cancellation before submitting more work. The local benchmark requests eight batches per range to exercise the same path as the pool worker.
 
-- **Benchmark local** runs a 30-second local benchmark with one Metal GPU and zero CPU mining workers. It requires neither a wallet address nor a pool connection. The log is saved to `target/quantus/desktop-benchmark.log`.
-- **Iniciar minería** starts a Quantus pool session after you enter a public Solana address. The app connects to `quantus.unmineable.com:3333` as `SOL:<address>.m1pro-metal` and displays the shares reported by the pool. Choose a session that runs until its first accepted share, for five minutes, or for 30 minutes. Click **Detener** or close the window to stop the session. The log is saved to `target/quantus/desktop-pool.log`. Check payout balances and withdrawal terms on [unMineable](https://unmineable.com/coins/SOL).
+The desktop interface is in Spanish. Use **Quantus Metal → Salir de Quantus Metal** (⌘Q), the header button, or close the window (⌘W) to exit. During a session the button reads **Detener y salir**. Exiting stops only the worker started by this window. Hiding (⌘H) or minimizing (⌘M) keeps the session running. Balance requests use a shared HTTPS client with connection pooling.
+
+- **Benchmark local** runs for 30 seconds with one Metal GPU, two million nonces per batch, and zero CPU mining workers. It works offline without a wallet address and writes `desktop-benchmark.log`.
+- **Iniciar minería** reads the current mining balance, then connects to `quantus.unmineable.com:3333` as `SOL:<address>.m1pro-metal` using your public Solana address. It displays the elapsed time and shares reported by the pool until you stop the session or close the window. It writes `desktop-pool.log` and saves the public address in `sol-address.txt`. When a session with accepted shares ends, the app checks for a balance increase for up to six minutes. Starting another session or benchmark, changing the address, or selecting **Consultar saldo** ends that background check. See the [unMineable withdrawal terms](https://unmineable.com/coins/SOL).
+
+Source builds store these files under `target/quantus/`. Decimal amounts in the app represent the pool-reported mining balance in SOL.
+
+## Compare two Quantus builds locally
+
+Run `./scripts/benchmark-quantus.sh /path/to/previous/quantus-miner target/quantus/quantus-miner` with two trusted builds and no other GPU workloads. The script runs four 15-second tests in A–B–B–A order on Metal with one GPU, zero CPU workers and two million nonces per batch. It divides total hashes by total elapsed time for each build and saves the individual logs under `target/quantus/benchmark.*`. No address or pool connection is required.
 
 ## Run the experimental RandomX probe
 
-The RandomX probe uses the CPU reference library to build the dataset. Metal computes BLAKE2b, the AES rounds, and the eight virtual machine runs that produce each hash. The double-precision arithmetic probe runs on its own with `cargo run --release --locked`.
+The RandomX probe uses the CPU reference library to build the dataset. On unified-memory devices, Metal wraps page-aligned chunks and retains the dataset until the buffers are released. The short tail and incompatible allocations use a copy. The probe prints the number of MiB shared for each seed. Metal computes BLAKE2b, the AES rounds, and the eight virtual machine runs that produce each hash. The double-precision arithmetic probe runs on its own with `cargo run --release --locked`.
 
 ### Verify reference vectors
 
@@ -69,7 +86,7 @@ cargo build --release --locked --features rx0
 
 | Path | Contents |
 | --- | --- |
-| `desktop/` | GPUI application, miner process management, and log parsing |
-| `scripts/` | Quantus engine setup and the Metal arithmetic patch |
+| `desktop/` | Rust and GPUI app, macOS bundle metadata, icon, and balance client |
+| `scripts/` | Desktop packaging, Quantus engine setup, Metal shaders patches, and benchmark comparison |
 | `src/` | RandomX CLI, Stratum client, and Metal compute kernels |
 | `tests/fixtures/` | RandomX reference vectors and captured job data |

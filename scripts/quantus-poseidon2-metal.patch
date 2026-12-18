@@ -117,6 +117,33 @@ diff --git a/crates/engine-gpu/src/kernels/mining_u64_apple.wgsl b/crates/engine
  }
  
  fn gf64_sbox(x: u64) -> u64 {
+@@ -215,9 +219,14 @@
+     (*state)[11] = gf64_mul_add((*state)[11], MDS_DIAG[11], sum);
+ }
+
+-fn sbox_lanes(state: ptr<function, array<u64, 12>>, lanes: u32) {
+-    for (var i = 0u; i < lanes; i++) {
+-        (*state)[i] = gf64_sbox((*state)[i]);
++// All 30 rounds transform lane zero. Keep the 22 partial rounds free of
++// dynamic indexing and give Metal a fixed loop bound for the eight full rounds.
++fn sbox_lanes(state: ptr<function, array<u64, 12>>, full_round: bool) {
++    (*state)[0] = gf64_sbox((*state)[0]);
++    if (full_round) {
++        for (var i = 1u; i < 12u; i++) {
++            (*state)[i] = gf64_sbox((*state)[i]);
++        }
+     }
+ }
+
+@@ -246,7 +255,7 @@
+     for (var k = 0u; k < 31u; k++) {
+         let is_ext = k < 5u || k > 26u;
+         if (k > 0u) {
+-            sbox_lanes(state, select(1u, 12u, is_ext));
++            sbox_lanes(state, is_ext);
+         }
+         if (is_ext) {
+             ext_layer64(state, select(k, k - 22u, k > 26u));
 diff --git a/crates/engine-gpu/examples/arithmetic_edges.rs b/crates/engine-gpu/examples/arithmetic_edges.rs
 --- a/crates/engine-gpu/examples/arithmetic_edges.rs
 +++ b/crates/engine-gpu/examples/arithmetic_edges.rs
